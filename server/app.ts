@@ -406,14 +406,32 @@ export function createApp(staticDir?: string) {
     res.json({ ok: true });
   });
 
-  // ===== Copilot Chat =====
-  app.get('/api/copilot/messages', requireAuth, (req: AuthedRequest, res: Response) => {
+  // ===== Copilot Chat & Past Conversations =====
+  app.get('/api/copilot/conversations', requireAuth, (req: AuthedRequest, res: Response) => {
     const rows = db
       .prepare(
-        `SELECT id, role, content, meta_json, created_at FROM chat_messages
-         WHERE user_id = ? ORDER BY created_at ASC LIMIT 100`
+        `SELECT id, title, created_at, updated_at FROM chat_conversations
+         WHERE user_id = ? ORDER BY updated_at DESC LIMIT 40`
       )
       .all(req.authUser!.id);
+    res.json({ conversations: rows });
+  });
+
+  app.get('/api/copilot/messages', requireAuth, (req: AuthedRequest, res: Response) => {
+    const convId = typeof req.query.conversationId === 'string' ? req.query.conversationId : '';
+    const rows = convId
+      ? db
+          .prepare(
+            `SELECT id, conversation_id, role, content, meta_json, created_at FROM chat_messages
+             WHERE user_id = ? AND conversation_id = ? ORDER BY created_at ASC LIMIT 100`
+          )
+          .all(req.authUser!.id, convId)
+      : db
+          .prepare(
+            `SELECT id, conversation_id, role, content, meta_json, created_at FROM chat_messages
+             WHERE user_id = ? ORDER BY created_at ASC LIMIT 100`
+          )
+          .all(req.authUser!.id);
     res.json({ messages: rows });
   });
 
@@ -423,28 +441,52 @@ export function createApp(staticDir?: string) {
     requireAuth,
     requireCsrf,
     async (req: AuthedRequest, res: Response) => {
-      const parsed = z.object({ content: z.string().trim().min(1).max(800) }).safeParse(req.body);
+      const parsed = z
+        .object({
+          content: z.string().trim().min(1).max(800),
+          conversationId: z.string().max(64).optional(),
+        })
+        .safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: 'Message cannot be empty.' });
         return;
       }
       const user = req.authUser!;
       const now = new Date().toISOString();
+
+      let convId = parsed.data.conversationId || '';
+      if (convId) {
+        const owns = db
+          .prepare(`SELECT id FROM chat_conversations WHERE id = ? AND user_id = ?`)
+          .get(convId, user.id);
+        if (!owns) convId = '';
+      }
+      if (!convId) {
+        convId = crypto.randomUUID();
+        const title = parsed.data.content.slice(0, 48);
+        db.prepare(
+          `INSERT INTO chat_conversations (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`
+        ).run(convId, user.id, title, now, now);
+      } else {
+        db.prepare(`UPDATE chat_conversations SET updated_at = ? WHERE id = ?`).run(now, convId);
+      }
+
       const userMsgId = crypto.randomUUID();
       db.prepare(
-        `INSERT INTO chat_messages (id, user_id, role, content, meta_json, created_at)
-         VALUES (?, ?, 'user', ?, NULL, ?)`
-      ).run(userMsgId, user.id, parsed.data.content, now);
+        `INSERT INTO chat_messages (id, user_id, conversation_id, role, content, meta_json, created_at)
+         VALUES (?, ?, ?, 'user', ?, NULL, ?)`
+      ).run(userMsgId, user.id, convId, parsed.data.content, now);
 
       const outcome = await runCopilotCommand(user.id, parsed.data.content);
       const replyTime = new Date(Date.now() + 10).toISOString();
       const botId = crypto.randomUUID();
       db.prepare(
-        `INSERT INTO chat_messages (id, user_id, role, content, meta_json, created_at)
-         VALUES (?, ?, 'assistant', ?, ?, ?)`
+        `INSERT INTO chat_messages (id, user_id, conversation_id, role, content, meta_json, created_at)
+         VALUES (?, ?, ?, 'assistant', ?, ?, ?)`
       ).run(
         botId,
         user.id,
+        convId,
         outcome.reply,
         outcome.action ? JSON.stringify(outcome.action) : null,
         replyTime
@@ -455,9 +497,11 @@ export function createApp(staticDir?: string) {
         .get(user.id) as { credits: number };
 
       res.json({
-        userMessage: { id: userMsgId, role: 'user', content: parsed.data.content, created_at: now },
+        conversationId: convId,
+        userMessage: { id: userMsgId, conversation_id: convId, role: 'user', content: parsed.data.content, created_at: now },
         assistantMessage: {
           id: botId,
+          conversation_id: convId,
           role: 'assistant',
           content: outcome.reply,
           meta_json: outcome.action ? JSON.stringify(outcome.action) : null,
@@ -467,6 +511,99 @@ export function createApp(staticDir?: string) {
       });
     }
   );
+
+  // ===== Content Strategy & Product Context =====
+  app.get('/api/strategy', requireAuth, (req: AuthedRequest, res: Response) => {
+    let row = db
+      .prepare(`SELECT * FROM content_strategy WHERE user_id = ?`)
+      .get(req.authUser!.id);
+    if (!row) {
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO content_strategy (user_id, workspace_name, product_name, product_desc, target_audience, niche, cadence, updated_at)
+         VALUES (?, ?, '', '', '', 'Food & Cafe', '5 videos / week', ?)`
+      ).run(req.authUser!.id, `${req.authUser!.name.split(' ')[0]}'s Studio`, now);
+      row = db.prepare(`SELECT * FROM content_strategy WHERE user_id = ?`).get(req.authUser!.id);
+    }
+    res.json({ strategy: row });
+  });
+
+  app.post('/api/strategy', requireAuth, requireCsrf, (req: AuthedRequest, res: Response) => {
+    const schema = z.object({
+      workspaceName: z.string().trim().min(1).max(60),
+      productName: z.string().trim().max(80).default(''),
+      productDesc: z.string().trim().max(400).default(''),
+      targetAudience: z.string().trim().max(160).default(''),
+      niche: z.string().trim().min(2).max(60).default('Food & Cafe'),
+      cadence: z.string().trim().max(50).default('5 videos / week'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid content strategy fields.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO content_strategy (user_id, workspace_name, product_name, product_desc, target_audience, niche, cadence, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         workspace_name = excluded.workspace_name,
+         product_name = excluded.product_name,
+         product_desc = excluded.product_desc,
+         target_audience = excluded.target_audience,
+         niche = excluded.niche,
+         cadence = excluded.cadence,
+         updated_at = excluded.updated_at`
+    ).run(
+      req.authUser!.id,
+      parsed.data.workspaceName,
+      parsed.data.productName,
+      parsed.data.productDesc,
+      parsed.data.targetAudience,
+      parsed.data.niche,
+      parsed.data.cadence,
+      now
+    );
+    const updated = db.prepare(`SELECT * FROM content_strategy WHERE user_id = ?`).get(req.authUser!.id);
+    res.json({ strategy: updated });
+  });
+
+  // ===== Trial Reel Generator (Multi-Hook A/B Variants) =====
+  app.get('/api/trial-reels', requireAuth, (req: AuthedRequest, res: Response) => {
+    const rows = db
+      .prepare(`SELECT * FROM trial_reels WHERE user_id = ? ORDER BY created_at DESC LIMIT 20`)
+      .all(req.authUser!.id) as { id: string; topic: string; variants_json: string; created_at: string }[];
+    res.json({
+      batches: rows.map((r) => ({
+        id: r.id,
+        topic: r.topic,
+        variants: JSON.parse(r.variants_json),
+        created_at: r.created_at,
+      })),
+    });
+  });
+
+  app.post('/api/trial-reels/generate', aiLimiter, requireAuth, requireCsrf, (req: AuthedRequest, res: Response) => {
+    const schema = z.object({ topic: z.string().trim().min(2).max(140) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a topic or product to generate Trial Reels.' });
+      return;
+    }
+    const t = parsed.data.topic;
+    const variants = [
+      { id: 'A', angle: 'Contrarian Myth', hook: `Stop doing ${t} the slow way—here’s why top creators switched.`, holdScore: '96%', visualCue: 'Close-up interruption + red X cut' },
+      { id: 'B', angle: 'Cost / Time Reveal', hook: `You’re spending 5x too much on ${t} when this takes 12 seconds.`, holdScore: '93%', visualCue: 'Split price overlay on frame 1' },
+      { id: 'C', angle: 'POV Curiosity', hook: `POV: You finally tested ${t} after seeing it everywhere.`, holdScore: '91%', visualCue: 'Handheld natural window light' },
+      { id: 'D', angle: '3-Step Listicle', hook: `3 things I wish someone told me before buying ${t}.`, holdScore: '89%', visualCue: 'Fast 1.2s cut pace synced to beat' },
+    ];
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO trial_reels (id, user_id, topic, variants_json, created_at) VALUES (?, ?, ?, ?, ?)`
+    ).run(id, req.authUser!.id, t, JSON.stringify(variants), now);
+    res.status(201).json({ batch: { id, topic: t, variants, created_at: now } });
+  });
 
   // ===== Viral Library =====
   app.get('/api/library', requireAuth, (req: AuthedRequest, res: Response) => {

@@ -68,12 +68,22 @@ const EDGE_KEY = 'klipra_edge_workspace_v1';
 interface EdgeState {
   user: (UserProfile & { pwHash: string; salt: string }) | null;
   loggedIn: boolean;
+  conversations: { id: string; title: string; created_at: string; updated_at: string }[];
   messages: any[];
   templates: any[];
   scripts: any[];
   competitors: any[];
   creators: any[];
   posts: any[];
+  strategy: {
+    workspace_name: string;
+    product_name: string;
+    product_desc: string;
+    target_audience: string;
+    niche: string;
+    cadence: string;
+  };
+  trialReels: any[];
   vaultKeys: { provider: string; key_hint: string; updated_at: string }[];
   auditLogs: any[];
 }
@@ -108,6 +118,7 @@ function readEdge(): EdgeState {
   return {
     user: null,
     loggedIn: false,
+    conversations: [],
     messages: [],
     templates: DEFAULT_TEMPLATES,
     scripts: [],
@@ -119,6 +130,15 @@ function readEdge(): EdgeState {
       { id: 'cr1', name: 'Maya', hairstyle: 'Long layers', hair_color: 'Cobalt tint', eye_color: 'Warm hazel', accessory: 'None', schedule_freq: 'Daily · 18:00' },
     ],
     posts: [],
+    strategy: {
+      workspace_name: 'My Studio',
+      product_name: '',
+      product_desc: '',
+      target_audience: '',
+      niche: 'Food & Cafe',
+      cadence: '5 videos / week',
+    },
+    trialReels: [],
     vaultKeys: [],
     auditLogs: [],
   };
@@ -171,11 +191,14 @@ export const api = {
     const now = new Date().toISOString();
     st.user = { ...user, pwHash, salt };
     st.loggedIn = true;
+    st.strategy = { ...st.strategy, workspace_name: `${name.split(' ')[0]}'s Studio` };
     st.scripts = [
       { id: crypto.randomUUID(), title: 'Launch Hero Hook — $7 vs $0.68 Ratio', niche: 'Food & Cafe', hook: 'You’re burning $7 every morning when this takes 12 seconds.', body: '0:00 Macro pour over crystal ice\n0:05 Show exact 2:1 ratio overlay\n0:12 Cost breakdown ($0.68 vs $7.20)', cta: 'Tap link in bio to grab our launch roast.', format: 'Cost Breakdown', duration_sec: 22, status: 'Ready to Film' },
     ];
+    const convId = crypto.randomUUID();
+    st.conversations = [{ id: convId, title: 'Welcome & launch strategy', created_at: now, updated_at: now }];
     st.messages = [
-      { id: crypto.randomUUID(), role: 'assistant', content: `Welcome to Klipilot, ${name}! You’re running in Cloud Edge mode (WebCrypto PBKDF2 + browser camera active). Run locally with Node 24 for persistent SQLite & FFmpeg MP4 rendering.`, created_at: now },
+      { id: crypto.randomUUID(), conversation_id: convId, role: 'assistant', content: `Welcome to Klipilot, ${name}! You’re running in Cloud Edge mode (WebCrypto PBKDF2 + browser camera active). Run locally with Node 24 for persistent SQLite & FFmpeg MP4 rendering.`, created_at: now },
     ];
     st.posts = [
       { id: crypto.randomUUID(), title: 'Launch Hero Hook — $7 vs $0.68 Ratio', platform: 'TikTok + Reels', scheduled_for: new Date(Date.now() + 86400_000).toISOString().slice(0, 16), status: 'Pending Approval' },
@@ -218,28 +241,42 @@ export const api = {
     writeEdge(st);
   },
 
-  async getCopilotMessages() {
+  async getConversations() {
     if ((await detectBackend()) === 'server') {
-      return apiFetch<{ messages: any[] }>('/api/copilot/messages');
+      return apiFetch<{ conversations: { id: string; title: string; created_at: string; updated_at: string }[] }>('/api/copilot/conversations');
     }
-    return { messages: readEdge().messages };
+    return { conversations: readEdge().conversations };
   },
 
-  async sendCopilotMessage(content: string) {
+  async getCopilotMessages(conversationId?: string) {
     if ((await detectBackend()) === 'server') {
-      return apiFetch<any>('/api/copilot/messages', { method: 'POST', body: JSON.stringify({ content }) });
+      const qs = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : '';
+      return apiFetch<{ messages: any[] }>(`/api/copilot/messages${qs}`);
+    }
+    const msgs = readEdge().messages;
+    return { messages: conversationId ? msgs.filter((m) => m.conversation_id === conversationId) : msgs };
+  },
+
+  async sendCopilotMessage(content: string, conversationId?: string) {
+    if ((await detectBackend()) === 'server') {
+      return apiFetch<any>('/api/copilot/messages', { method: 'POST', body: JSON.stringify({ content, conversationId }) });
     }
     const st = readEdge();
     const now = new Date().toISOString();
-    const userMessage = { id: crypto.randomUUID(), role: 'user', content, created_at: now };
+    let cid = conversationId || '';
+    if (!cid) {
+      cid = crypto.randomUUID();
+      st.conversations.unshift({ id: cid, title: content.slice(0, 48), created_at: now, updated_at: now });
+    }
+    const userMessage = { id: crypto.randomUUID(), conversation_id: cid, role: 'user', content, created_at: now };
     st.messages.push(userMessage);
     const lower = content.toLowerCase();
     let reply = 'Try asking: "Find hooks for skincare", "Write a script for iced coffee", or "Check credits".';
     if (lower.includes('credit')) {
       reply = `You have **${st.user?.credits ?? 2500} credits** remaining on your **Pro** plan.`;
-    } else if (lower.includes('find') || lower.includes('hook')) {
+    } else if (lower.includes('find') || lower.includes('hook') || lower.includes('viral') || lower.includes('analyse') || lower.includes('analyze') || lower.includes('instagram') || lower.includes('tiktok')) {
       const top = st.templates.slice(0, 3);
-      reply = `Top viral formats:\n${top.map((t, i) => `${i + 1}. **${t.title}** (${t.views}) — ${t.hook_text}`).join('\n')}`;
+      reply = `Top viral formats matched:\n${top.map((t, i) => `${i + 1}. **${t.title}** (${t.views}) — ${t.hook_text}`).join('\n')}`;
     } else if (lower.includes('write') || lower.includes('script')) {
       const topic = content.replace(/^(write|create|make)\s+(a\s+)?(script\s+)?(for|about)?\s*/i, '').trim() || 'your brand';
       const sc = { id: crypto.randomUUID(), title: `${topic} · Founder POV`, niche: 'Custom', hook: `3 things I wish I knew before building around ${topic}.`, body: `0:00 Tight eye-level opener\n0:06 Lesson #1: What actually kept retention at 70%\n0:16 Lesson #2: Fast visual proof`, cta: 'Tap link in bio to try it.', format: 'Founder POV', duration_sec: 24, status: 'Ready to Film' };
@@ -249,10 +286,62 @@ export const api = {
     } else if (lower.includes('spy') || lower.includes('competitor')) {
       reply = st.competitors.map((c) => `• **${c.name}** (${c.handle}) — ${c.est_monthly_rev}: ${c.top_hook}`).join('\n');
     }
-    const assistantMessage = { id: crypto.randomUUID(), role: 'assistant', content: reply, created_at: new Date().toISOString() };
+    const assistantMessage = { id: crypto.randomUUID(), conversation_id: cid, role: 'assistant', content: reply, created_at: new Date().toISOString() };
     st.messages.push(assistantMessage);
     writeEdge(st);
-    return { userMessage, assistantMessage, credits: st.user?.credits ?? 2500 };
+    return { conversationId: cid, userMessage, assistantMessage, credits: st.user?.credits ?? 2500 };
+  },
+
+  async getStrategy() {
+    if ((await detectBackend()) === 'server') {
+      return apiFetch<{ strategy: any }>('/api/strategy');
+    }
+    return { strategy: readEdge().strategy };
+  },
+
+  async saveStrategy(payload: { workspaceName: string; productName: string; productDesc: string; targetAudience: string; niche: string; cadence: string }) {
+    if ((await detectBackend()) === 'server') {
+      return apiFetch<{ strategy: any }>('/api/strategy', { method: 'POST', body: JSON.stringify(payload) });
+    }
+    const st = readEdge();
+    st.strategy = {
+      workspace_name: payload.workspaceName,
+      product_name: payload.productName,
+      product_desc: payload.productDesc,
+      target_audience: payload.targetAudience,
+      niche: payload.niche,
+      cadence: payload.cadence,
+    };
+    writeEdge(st);
+    return { strategy: st.strategy };
+  },
+
+  async getTrialReels() {
+    if ((await detectBackend()) === 'server') {
+      return apiFetch<{ batches: any[] }>('/api/trial-reels');
+    }
+    return { batches: readEdge().trialReels };
+  },
+
+  async generateTrialReels(topic: string) {
+    if ((await detectBackend()) === 'server') {
+      return apiFetch<{ batch: any }>('/api/trial-reels/generate', { method: 'POST', body: JSON.stringify({ topic }) });
+    }
+    const st = readEdge();
+    const batch = {
+      id: crypto.randomUUID(),
+      topic,
+      variants: [
+        { id: 'A', angle: 'Contrarian Myth', hook: `Stop doing ${topic} the slow way—here’s why top creators switched.`, holdScore: '96%', visualCue: 'Close-up interruption + red X cut' },
+        { id: 'B', angle: 'Cost / Time Reveal', hook: `You’re spending 5x too much on ${topic} when this takes 12 seconds.`, holdScore: '93%', visualCue: 'Split price overlay on frame 1' },
+        { id: 'C', angle: 'POV Curiosity', hook: `POV: You finally tested ${topic} after seeing it everywhere.`, holdScore: '91%', visualCue: 'Handheld natural window light' },
+        { id: 'D', angle: '3-Step Listicle', hook: `3 things I wish someone told me before buying ${topic}.`, holdScore: '89%', visualCue: 'Fast 1.2s cut pace synced to beat' },
+      ],
+      created_at: new Date().toISOString(),
+    };
+    st.trialReels.unshift(batch);
+    writeEdge(st);
+    return { batch };
   },
 
   async getLibrary(q = '', niche = 'All') {

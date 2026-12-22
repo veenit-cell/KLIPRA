@@ -135,12 +135,40 @@ db.exec(`
     UNIQUE(user_id, provider)
   );
 
+  CREATE TABLE IF NOT EXISTS chat_conversations (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS chat_messages (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    conversation_id TEXT,
     role TEXT NOT NULL,
     content TEXT NOT NULL,
     meta_json TEXT,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS content_strategy (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    workspace_name TEXT NOT NULL,
+    product_name TEXT NOT NULL DEFAULT '',
+    product_desc TEXT NOT NULL DEFAULT '',
+    target_audience TEXT NOT NULL DEFAULT '',
+    niche TEXT NOT NULL DEFAULT 'Food & Cafe',
+    cadence TEXT NOT NULL DEFAULT '5 videos / week',
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS trial_reels (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    topic TEXT NOT NULL,
+    variants_json TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
 
@@ -283,12 +311,23 @@ export function seedUserWorkspace(userId: string, name: string): void {
     now
   );
 
+  const convId = crypto.randomUUID();
+  db.prepare(
+    `INSERT INTO chat_conversations (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`
+  ).run(convId, userId, 'Welcome & launch strategy', now, now);
+
   db.prepare(`
-    INSERT INTO chat_messages (id, user_id, role, content, meta_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO content_strategy (user_id, workspace_name, product_name, product_desc, target_audience, niche, cadence, updated_at)
+    VALUES (?, ?, '', '', '', 'Food & Cafe', '5 videos / week', ?)
+  `).run(userId, `${name.split(' ')[0]}'s Studio`, now);
+
+  db.prepare(`
+    INSERT INTO chat_messages (id, user_id, conversation_id, role, content, meta_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
   `).run(
     crypto.randomUUID(),
     userId,
+    convId,
     'assistant',
     `Welcome to Klipilot, ${name}! Your personal workspace is live and encrypted. Ask me to "find hooks for skincare", "write a script about AI tools", or "show my credits".`,
     JSON.stringify({ kind: 'welcome' }),
