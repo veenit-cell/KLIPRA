@@ -957,17 +957,21 @@ export const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
 
                 {/* Preview & FFmpeg Controls */}
                 {selectedAssetId ? (
+                  (() => {
+                    const selectedAsset = assets.find((x) => x.id === selectedAssetId);
+                    const streamSrc = selectedAsset ? api.getMediaStreamUrl(selectedAsset) : '';
+                    return (
                   <div className="grid gap-5 rounded-2xl border border-white/[0.08] bg-[#101726] p-5 md:grid-cols-[240px_1fr]">
                     <div className="space-y-3">
                       <video
                         key={selectedAssetId}
-                        src={`/api/media/${encodeURIComponent(selectedAssetId)}/stream`}
+                        src={streamSrc}
                         controls
                         className="aspect-[9/16] w-full rounded-xl bg-black object-cover"
                       />
                       <a
-                        href={`/api/media/${encodeURIComponent(selectedAssetId)}/stream`}
-                        download
+                        href={streamSrc}
+                        download={selectedAsset?.original_name || 'clip.mp4'}
                         className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] py-2 text-[13px] font-semibold hover:bg-white/12"
                       >
                         <Download className="h-4 w-4" />
@@ -1041,6 +1045,8 @@ export const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
                       </button>
                     </div>
                   </div>
+                    );
+                  })()
                 ) : (
                   <div className="flex items-center justify-center rounded-2xl border border-white/[0.08] bg-[#101726] p-12 text-white/50">
                     Select or upload a video clip to begin editing.

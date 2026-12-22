@@ -11,9 +11,10 @@ data/
 *.db-shm
 *.key
 
-# Environment files
+# Environment & Vercel link metadata
 .env
 .env.*
+.vercel/
 
 # Logs & OS junk
 *.log
